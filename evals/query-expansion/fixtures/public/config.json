@@ -1,0 +1,29 @@
+{
+  "import_paths": ["."],
+  "arms": [
+    {"name": "original", "kind": "original"},
+    {
+      "name": "fixture-rewrite",
+      "kind": "rewrite",
+      "builder": "mechanical_rewriter:build",
+      "parser": "mechanical_rewriter:parse",
+      "transport": {"kind": "fixture", "responses": {
+        "case-1": "{\"query\": \"ledger L-1 record alpha-7\"}",
+        "case-2": "not a json object",
+        "case-3": "{\"query\": \"archived record gamma-5\"}"
+      }}
+    },
+    {
+      "name": "fixture-rewrite-fallback",
+      "kind": "rewrite",
+      "builder": "mechanical_rewriter:build",
+      "parser": "mechanical_rewriter:parse",
+      "fallback_original": true,
+      "transport": {"kind": "fixture", "responses": {
+        "case-1": "{\"query\": \"ledger L-1 record alpha-7\"}",
+        "case-2": "not a json object",
+        "case-3": "{\"query\": \"archived record gamma-5\"}"
+      }}
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+name: hermes-query-expansion
+kind: standalone
+version: 1.0.0
+description: Turn-local contextual retrieval expansion.
