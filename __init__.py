@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
-from .expansion import expand
+from .expansion import Expansion, expand, uses_own_words
 from .history import collect
 
 logger = logging.getLogger(__name__)
@@ -62,22 +62,25 @@ def register(ctx: _PluginContext) -> None:
             )
             return _assistant_content(response)
 
-        title = str(kwargs.get("session_title") or "")
-        evidence = collect(
-            session_id=session_id,
-            original=user_message,
-            authored_history=authored_history,
-            title=title,
-            platform=str(kwargs.get("platform") or ""),
-            is_first_turn=is_first_turn,
-        )
-        result = expand(
-            user_message,
-            authored_history,
-            history_status,
-            ask,
-            planning_evidence=evidence,
-        )
+        if uses_own_words(user_message, is_first_turn):
+            result = Expansion(user_message, "own_words_first_turn", 0)
+        else:
+            title = str(kwargs.get("session_title") or "")
+            evidence = collect(
+                session_id=session_id,
+                original=user_message,
+                authored_history=authored_history,
+                title=title,
+                platform=str(kwargs.get("platform") or ""),
+                is_first_turn=is_first_turn,
+            )
+            result = expand(
+                user_message,
+                authored_history,
+                history_status,
+                ask,
+                planning_evidence=evidence,
+            )
         logger.info(
             "retrieval_expansion session=%s turn=%s diagnostic=%s history_used=%d ms=%.1f",
             session_id,

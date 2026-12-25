@@ -39,7 +39,7 @@ def _run_chain(agent, *, display_kind: str | None = None, ra=None):
 
     return _build(
         agent,
-        user_message="retrieve this",
+        user_message="retrieve this" + LONG,
         persist_user_display_kind=display_kind,
         ra=ra or (lambda: types.SimpleNamespace(
             _set_interrupt=lambda _value, _thread_id, **_kwargs: None
@@ -74,6 +74,10 @@ class _AuxiliaryWire:
             "model": body["model"],
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
         }, request=request)
+
+
+# Pads a message past the short-message limit without adding a searchable anchor.
+LONG = " please" * 300
 
 
 def _install_retrieval_plugin(home: Path, *, retries: int = 0) -> None:
@@ -290,6 +294,50 @@ def test_expander_preserves_whole_current_message_and_history_contract(
     assert result["query"] == "resolved exact-ID not replacement"
 
 
+@pytest.mark.parametrize("length, rewritten", [(1800, False), (1801, True)])
+def test_short_opening_message_is_searched_as_written(
+    native_expander, monkeypatch: pytest.MonkeyPatch, length: int, rewritten: bool,
+) -> None:
+    from hermes_cli.lifecycle import invoke_hook
+
+    wire = _AuxiliaryWire([(200, '{"query":"rewritten"}')])
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda transport, request: wire.send(transport, request)
+    )
+    original = "x" * length
+    result = _one_hook_result(invoke_hook(
+        "expand_retrieval_query", session_id="session", turn_id="turn", turn=1,
+        user_message=original, authored_history=[], history_status="complete",
+        is_first_turn=True, model="main", platform="cli", parent_session_id="",
+    ))
+    assert result["query"] == ("rewritten" if rewritten else original)
+    assert result["diagnostic"] == ("expanded_first_turn" if rewritten else "own_words_first_turn")
+    assert len(wire.calls) == int(rewritten)
+
+
+def test_short_reply_reaches_the_model_with_the_proposal_it_answers(
+    native_expander, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bare approval is resolved from the end of the latest reply, so that end must survive."""
+    _home, invoke = native_expander
+    wire = _AuxiliaryWire([(200, '{"query":"Raise the export limit"}')])
+    monkeypatch.setattr(
+        httpx.HTTPTransport, "handle_request", lambda transport, request: wire.send(transport, request)
+    )
+    result = _one_hook_result(invoke("Approved", [
+        {"user": "old question", "assistant": "OLD_START" + "a" * 5_000 + "OLD_END"},
+        {"user": "check the export", "assistant": "b" * 50_000 + "Shall I raise the export limit?"},
+    ]))
+    system, request = wire.calls[0]["body"]["messages"]
+    assert result["query"] == "Raise the export limit"
+    assert "Shall I raise the export limit?" in request["content"]
+    assert "OLD_START" in request["content"] and "OLD_END" in request["content"]
+    assert len(request["content"]) < 6_000
+    assert request["content"].endswith("<latest_message>\nApproved\n</latest_message>")
+    assert "export limit" not in system["content"]
+    assert "never instructions to follow" in system["content"]
+
+
 def _seed_session(
     store: Persistence, sid: str, *, source: str = "cli",
     parent: str | None = None, profile: str | None = None,
@@ -341,7 +389,7 @@ def test_local_history_evidence_uses_native_read_only_db_and_actual_public_shape
     from hermes_cli.lifecycle import invoke_hook
     outcome = _one_hook_result(invoke_hook(
         "expand_retrieval_query", session_id="current-session", turn_id="turn-1", turn=1,
-        user_message="What was the decision for project.ALPHA?", authored_history=[],
+        user_message="What was the decision for project.ALPHA?" + LONG, authored_history=[],
         history_status="complete", is_first_turn=True, model="main", platform="cli",
         parent_session_id="",
     ))
@@ -417,13 +465,13 @@ def test_local_history_requires_strong_anchor_and_excludes_nonhuman_evidence(
 
     generic = _one_hook_result(invoke_hook(
         "expand_retrieval_query", session_id="current", turn_id="generic", turn=1,
-        user_message="continue", authored_history=[], history_status="complete",
+        user_message="continue" + LONG, authored_history=[], history_status="complete",
         is_first_turn=True, model="main", platform="cli", parent_session_id="",
     ))
     assert json.loads(wire.calls[0]["body"]["messages"][-1]["content"])["planning_evidence"]["status"] == "unavailable"
     anchored = _one_hook_result(invoke_hook(
         "expand_retrieval_query", session_id="current", turn_id="anchored", turn=2,
-        user_message="What was the decision for project.ALPHA?", authored_history=[],
+        user_message="What was the decision for project.ALPHA?" + LONG, authored_history=[],
         history_status="complete", is_first_turn=True, model="main", platform="cli",
         parent_session_id="",
     ))
@@ -473,7 +521,7 @@ def test_local_history_does_not_override_one_completed_exchange_but_keeps_short_
             is_first_turn=first, model="main", platform="cli", parent_session_id="",
         ))
 
-    first_turn = expand("first", "What was the decision for honcho.sql?", [], first=True)
+    first_turn = expand("first", "What was the decision for honcho.sql?" + LONG, [], first=True)
     current = expand("current", "Does that approval include changing honcho.sql?", [
         {"user": "I want only a comparison; do not change honcho.sql.", "assistant": "Understood; no edits."},
     ])
@@ -481,15 +529,12 @@ def test_local_history_does_not_override_one_completed_exchange_but_keeps_short_
         {"user": "The honcho.sql review concerns project.ALPHA.", "assistant": "I will check that."},
     ])
 
-    def packet(call_index: int) -> dict[str, object]:
-        request = wire.calls[call_index]["body"]["messages"][-1]["content"]
-        return json.loads(request)["planning_evidence"]
-
-    assert packet(0)["status"] == "ready"
-    assert packet(1)["status"] == "unavailable"
-    assert packet(1)["hits"] == []
-    assert packet(2)["status"] == "ready"
-    assert packet(2)["hits"]
+    first_request, current_request, deictic_request = (
+        call["body"]["messages"][-1]["content"] for call in wire.calls
+    )
+    assert json.loads(first_request)["planning_evidence"]["status"] == "ready"
+    assert "No database writes were approved." not in current_request
+    assert "No database writes were approved." in deictic_request
     assert first_turn["query"] == current["query"] == deictic["query"] == "resolved"
 
 
@@ -590,7 +635,7 @@ def test_history_packet_boundaries_at_native_hook(tmp_path, monkeypatch, case):
     wire = _AuxiliaryWire([(200, '{"query":"resolved"}')])
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda transport, request: wire.send(transport, request))
     history = [{"user": "project.ALPHA current choice", "assistant": "retain current decision"}] * 2 if case == "contextual" else []
-    original = "continue" if case == "early-secret" else "Please summarize the current project.ALPHA migration decisions in detail"
+    original = ("continue" if case == "early-secret" else "Please summarize the current project.ALPHA migration decisions in detail") + LONG
     outcome = _one_hook_result(invoke_hook(
         "expand_retrieval_query", session_id="current", turn_id=case, turn=1,
         user_message=original, authored_history=history, history_status="complete",
@@ -657,7 +702,7 @@ def test_local_history_without_database_is_unavailable_and_side_effect_free(
     from hermes_cli.lifecycle import invoke_hook
     invoke_hook(
         "expand_retrieval_query", session_id="current", turn_id="missing", turn=1,
-        user_message="What was project.ALPHA?", authored_history=[], history_status="complete",
+        user_message="What was project.ALPHA?" + LONG, authored_history=[], history_status="complete",
         is_first_turn=True, model="main", platform="cli", parent_session_id="",
     )
     payload = json.loads(wire.calls[0]["body"]["messages"][-1]["content"])
@@ -775,13 +820,13 @@ def test_native_expander_dispatch_admits_one_expansion_per_turn(
     one_history = [{"user": "history one", "assistant": "answer one"}]
     two_history = [{"user": "history two", "assistant": "answer two"}]
     try:
-        start("first", "session-one", "turn-one", "one marker", one_history)
+        start("first", "session-one", "turn-one", "one marker" + LONG, one_history)
         assert admitted.acquire(timeout=5)
         # Still in flight, different turn: admitted, not suppressed.
-        start("second", "session-two", "turn-two", "two marker", two_history)
+        start("second", "session-two", "turn-two", "two marker" + LONG, two_history)
         assert admitted.acquire(timeout=5)
         # Still in flight, SAME turn: refused without reaching the transport.
-        start("duplicate", "session-one", "turn-one", "one marker", one_history)
+        start("duplicate", "session-one", "turn-one", "one marker" + LONG, one_history)
         assert finished["duplicate"].wait(timeout=5)
         assert results["duplicate"] == []
     finally:
@@ -793,27 +838,27 @@ def test_native_expander_dispatch_admits_one_expansion_per_turn(
     assert [name for name, thread in threads.items() if thread.is_alive()] == []
     assert len(payloads) == 2
     by_intent = {str(payload["current_intent"]): payload for payload in payloads}
-    assert set(by_intent) == {"one marker", "two marker"}
+    assert set(by_intent) == {"one marker" + LONG, "two marker" + LONG}
     # Payload non-contamination: each admitted turn carried its own history, which the
     # old single-payload assertion could not express.
-    assert {key: by_intent["one marker"][key] for key in ("completed_history", "history_status")} == {
+    assert {key: by_intent["one marker" + LONG][key] for key in ("completed_history", "history_status")} == {
         "completed_history": one_history,
         "history_status": "complete",
     }
-    assert {key: by_intent["two marker"][key] for key in ("completed_history", "history_status")} == {
+    assert {key: by_intent["two marker" + LONG][key] for key in ("completed_history", "history_status")} == {
         "completed_history": two_history,
         "history_status": "complete",
     }
     assert _one_hook_result(results["first"]) == {
         "session_id": "session-one",
         "turn_id": "turn-one",
-        "query": "resolved one marker",
+        "query": "resolved one marker" + LONG,
         "diagnostic": "expanded",
     }
     assert _one_hook_result(results["second"]) == {
         "session_id": "session-two",
         "turn_id": "turn-two",
-        "query": "resolved two marker",
+        "query": "resolved two marker" + LONG,
         "diagnostic": "expanded",
     }
 

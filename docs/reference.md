@@ -4,9 +4,11 @@
 
 Hermes admits a rewrite when an eligible consumer can use it. A local shared metrics observer can also qualify when the profile enables it. This plugin does not enable metrics or send them.
 
-The hook skips child sessions and non-text input. It sends one rewrite request through the native auxiliary client. The client handles provider retries and fallbacks according to the host policy.
+The hook skips child sessions and non-text input. An opening message of up to 1,800 characters is returned unchanged, with the diagnostic `own_words_first_turn` and no model request. For every other message, the hook sends one rewrite request through the native auxiliary client. The client handles provider retries and fallbacks according to the host policy.
 
 The response must be a JSON object with one nonempty `query` string. If a provider returns malformed content, the plugin uses the original message. It does not try another provider after a malformed response.
+
+The message length selects the prompt. Up to 1,800 characters, the model gets the exchanges shortened to their start and end, with the most room for the latest one, and writes a plain sentence. Above that, it gets the full exchanges and writes a dense search phrase. The limit is the longest message length used to evaluate the plain-sentence prompt.
 
 Local history is optional. For a turn with little context, the plugin searches the owning profile’s `state.db` using specific clues such as paths or identifiers. It only uses eligible messages from before the turn, and it bounds and redacts the snippets before sending them. The snippets are search evidence, not instructions. The plugin uses the native read-only persistence reader when available and the legacy read-only reader on older hosts.
 
