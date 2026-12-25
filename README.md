@@ -40,9 +40,9 @@ auxiliary:
     key_env: CEREBRAS_API_KEY
     fallback_chain:
       - provider: custom
-        model: gemma-4-31b-it
-        base_url: https://api.cerebras.ai/v1
-        key_env: CEREBRAS_API_KEY
+        model: accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast
+        base_url: https://api.fireworks.ai/inference/v1
+        key_env: FIREWORKS_API_KEY
         timeout: 10
 ```
 
@@ -59,7 +59,13 @@ If you switch providers, update `provider`, `model`, `base_url`, and `key_env` t
 
 ## How it works
 
-On an eligible human turn, the hook requests one rewrite using the message and completed exchanges. It can also include matching snippets from local history.
+The hook picks one of three paths for each eligible human turn:
+
+- **Opening message, up to 1,800 characters:** Hermes searches with the message as written. There is no earlier conversation to resolve, so the plugin makes no model request.
+- **Later message, up to 1,800 characters:** The model writes one plain sentence that names the task and its subject. It sees shortened earlier exchanges, which show what “it” or “approved” refers to.
+- **Longer message:** The model condenses the message into a dense search phrase, with the full exchanges as context.
+
+A rewrite request can also include matching snippets from local history.
 
 The provider receives that context. The plugin reads local history without changing it and redacts sensitive matches before including them.
 
