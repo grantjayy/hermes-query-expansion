@@ -26,7 +26,9 @@ For a named profile, use `hermes -p PROFILE` in each command.
 
 ## Configuration
 
-The plugin has no settings of its own. To change the host defaults below, edit `auxiliary.memory_query_rewrite` in the profile’s `config.yaml`.
+The plugin has no settings of its own. The host supplies the default route. To override it, edit `auxiliary.memory_query_rewrite` in the profile’s `config.yaml`.
+
+This example keeps the default model and adds a fallback on another provider. That provider receives the message and its context when the primary fails.
 
 ```yaml
 auxiliary:
