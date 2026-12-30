@@ -9,7 +9,6 @@ from pathlib import Path
 import shutil
 import sys
 import threading
-import types
 
 import httpx
 import pytest
@@ -34,16 +33,13 @@ def _chain_agent(memory_manager, events: list[tuple[str, object]]):
     return agent
 
 
-def _run_chain(agent, *, display_kind: str | None = None, ra=None):
+def _run_chain(agent, *, display_kind: str | None = None):
     from tests.agent.test_turn_context import _build
 
     return _build(
         agent,
         user_message="retrieve this" + LONG,
         persist_user_display_kind=display_kind,
-        ra=ra or (lambda: types.SimpleNamespace(
-            _set_interrupt=lambda _value, _thread_id, **_kwargs: None
-        )),
     )
 
 
